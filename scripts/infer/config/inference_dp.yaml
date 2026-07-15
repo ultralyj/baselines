@@ -1,0 +1,12 @@
+# Diffusion Policy 推理配置
+# 与 inference.yaml (PI0.5) 的区别: 指向 diffusion_baseline.yaml, 无 task
+config_path: "scripts/train/configs/diffusion_baseline.yaml"
+pretrained_path: "outputs/diffusion_baseline_better/checkpoints/010000/pretrained_model"
+device: null
+task: ""                # DP 无语言条件, 此字段未使用
+max_episodes: 20
+max_steps: 80
+action_steps: 32        # n_action_steps (DP 每次推理输出 32 步)
+action_fps: 30.0
+use_real_hardware: false
+async_inference: false   # true = 异步推理 (推理与执行并行)

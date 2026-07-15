@@ -1,0 +1,172 @@
+# =============================================================================
+# LingBot-VA Baseline 训练配置
+# =============================================================================
+# LingBot-VA: 自回归视频-动作世界模型 (基于 Wan2.2 视频扩散)
+# 论文: https://github.com/Robbyant/lingbot-va
+#
+# 特点:
+#   - VLA 模型, 有语言指令条件 (UMT5 文本编码器)
+#   - 双流 transformer: 预测视频 latent + 机器人动作
+#   - Flow matching 训练, 需要 attn_mode="flex"
+#   - 冻结 VAE + UMT5 编码器 (~20GB, 不在 checkpoint 中)
+#   - chunk_size = frame_chunk_size * action_per_frame = 4 * 4 = 16
+#   - 需要 16 帧观测历史 (VAE 编码, observation_delta_indices)
+#
+# 与 Wall-X 的区别:
+#   - 使用 Wan2.2 VAE (非 Qwen2.5-VL)
+#   - IDENTITY 归一化 (内部 quantile norm)
+#   - 有流式 KV cache (推理需要 select_action 逐步执行)
+#   - 训练需要 attn_mode="flex", 推理用 "torch"
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# 数据集配置
+# ---------------------------------------------------------------------------
+dataset:
+  repo_id: "local/ultralyj_remove_stopper"
+  root: "/home/amdin/res_ws/projects/baselines/ultralyj_remove_stopper_20260709_140736"
+  episodes: null
+  image_transforms:
+    enable: false                                              # LingBot-VA 内部有 VAE, 不需图像增强
+    max_num_transforms: 3
+    random_order: true
+  use_imagenet_stats: false                                    # LingBot-VA 内部处理图像, 不用 ImageNet stats
+  video_backend: "torchcodec"                                  # 需要 16 帧观测, 用 torchcodec 加速
+  return_uint8: true
+  eval_split: 0.0
+
+# ---------------------------------------------------------------------------
+# 策略配置 (LingBot-VA)
+# ---------------------------------------------------------------------------
+policy:
+  type: "lingbot_va"
+  device: "cuda"
+  push_to_hub: false
+
+  # 冻结子模型路径 (VAE + UMT5 + tokenizer, ~20GB)
+  wan_pretrained_path: "/home/amdin/res_ws/models/pretrained/lingbot_va_base"
+  dtype: "bfloat16"                                            # transformer / VAE / text-encoder dtype
+  text_encoder_device: "cuda"                                  # UMT5 放 GPU (LoRA 后显存充裕, 避免每 batch CPU 编码瓶颈)
+
+  # 注意力模式: 训练用 "flex", 推理用 "torch"
+  attn_mode: "flex"                                            # 训练需要 flex (block-causal mask)
+
+  # 相机配置
+  obs_cam_keys:
+    - "observation.images.wrist"
+    - "observation.images.global"
+  camera_layout: "width_concat"                                # 相机 latent 在宽度上拼接
+  image_hflip: false                                           # 不水平翻转
+
+  # 推理超参数 (也用于训练配置)
+  n_obs_steps: 1
+  height: 128                                                  # VAE 编码图像高度
+  width: 128                                                   # VAE 编码图像宽度
+  action_per_frame: 4                                          # 每帧预测 4 个动作
+  frame_chunk_size: 4                                          # 每次预测 4 帧
+  # chunk_size = frame_chunk_size * action_per_frame = 16 (自动计算)
+  attn_window: 30                                              # KV cache 窗口
+  num_inference_steps: 20                                      # 视频 latent 去噪步数
+  action_num_inference_steps: 50                               # 动作去噪步数
+  guidance_scale: 5.0                                          # 视频 CFG
+  action_guidance_scale: 1.0                                   # 动作 CFG
+  snr_shift: 5.0                                               # 视频 SNR 偏移
+  action_snr_shift: 0.05                                       # 动作 SNR 偏移
+  max_sequence_length: 512                                     # UMT5 prompt 长度
+
+  # 使用的动作通道 (从 30 维内部空间中选取)
+  # 10D = 6D 旋转 (pos(3) + rot_6d(6) + gripper(1))
+  used_action_channel_ids: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+  # 归一化: IDENTITY (内部 quantile norm)
+  normalization_mapping:
+    VISUAL: "IDENTITY"
+    STATE: "IDENTITY"
+    ACTION: "IDENTITY"
+
+  # 优化器
+  optimizer_lr: 1.0e-5
+  optimizer_betas: [0.9, 0.95]
+  optimizer_eps: 1.0e-8
+  optimizer_weight_decay: 1.0e-4
+  optimizer_grad_clip_norm: 1.0
+  scheduler_warmup_steps: 1000
+
+# ---------------------------------------------------------------------------
+# 训练配置
+# ---------------------------------------------------------------------------
+output_dir: "outputs/lingbot_va_baseline"
+job_name: "lingbot_va_baseline_6d"
+resume: false
+seed: 1000
+cudnn_deterministic: false
+num_workers: 4
+batch_size: 4                                                  # LingBot-VA 模型大 + 16帧观测, 用小 batch
+prefetch_factor: 2
+persistent_workers: true
+steps: 10000
+env_eval_freq: 0
+log_freq: 100
+save_freq: 5000
+save_checkpoint: true
+use_policy_training_preset: true
+tolerance_s: 1.0e-4
+
+# WandB 日志配置
+wandb:
+  enable: true
+  project: "baselines"
+  notes: "LingBot-VA baseline 6d"
+  disable_artifact: true          # 不上传模型权重到 wandb (省带宽/空间)
+
+# ---------------------------------------------------------------------------
+# 自定义参数
+# ---------------------------------------------------------------------------
+custom:
+  # Action 拆分
+  action_indices: [0, 1, 2, 3, 4, 5, 12]
+  action_names:
+    - "target_tcp_pose.x"
+    - "target_tcp_pose.y"
+    - "target_tcp_pose.z"
+    - "target_tcp_pose.rx"
+    - "target_tcp_pose.ry"
+    - "target_tcp_pose.rz"
+    - "target_gripper"
+
+  # State 拆分
+  state_indices: [6, 7, 8, 9, 10, 11, 12]
+  state_names:
+    - "tcp_pose.x"
+    - "tcp_pose.y"
+    - "tcp_pose.z"
+    - "tcp_pose.rx"
+    - "tcp_pose.ry"
+    - "tcp_pose.rz"
+    - "gripper.pos"
+
+  # 6D 旋转转换
+  rotation_indices: [3, 4, 5]
+
+  # VRAM 优化 (48GB GPU): LoRA + 梯度检查点
+  # Wan2.2 transformer ~4.75B 参数, 全量微调太慢:
+  #   - 全量微调: 9.5GB(权重) + 9.5GB(梯度) + 19GB(AdamW) = 38GB 静态 + 激活值
+  #   - LoRA: 9.5GB(冻结权重) + ~0.1GB(LoRA梯度) + ~0.2GB(LoRA AdamW) = ~10GB 静态
+  #   - 梯度检查点: 激活值 33-57GB -> 2-4GB
+  #   - 两者结合: ~10 + 4 + 2.7(VAE) = ~17GB (bs=4 可行, 可增大 batch)
+  use_lora: true
+  lora_r: 16
+  lora_alpha: 32
+  lora_target_modules: ["to_q", "to_k", "to_v", "to_out.0"]
+  lora_dropout: 0.1
+  gradient_checkpointing: false
+
+  # Loss 加权 (动作对齐模式: 降低视频预测 loss, 聚焦动作对齐)
+  latent_loss_weight: 0.1
+  action_loss_weight: 1.0
+
+  # 离线验证参数
+  offline_val_ratio: 0.1
+  offline_val_num_batches: 50
+  offline_val_seed: 1000
+  offline_val_freq: 2000

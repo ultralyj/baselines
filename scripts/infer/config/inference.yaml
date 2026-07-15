@@ -1,0 +1,17 @@
+# 推理配置 - PI0.5 触觉增强模型 + action chunk 执行
+config_path: "scripts/train/configs/pi05_tac_baseline.yaml"
+pretrained_path: "outputs/pretrained_model"
+device: null              # null = 使用配置文件中的 device
+task: "Gently remove the rubber stopper from the glass bottle and place it into the metal basket."
+
+# 推理循环
+max_episodes: 20
+max_steps: 500
+
+# Action chunk 执行
+action_steps: 50        # null = 执行全部 chunk_size (50)
+action_fps: 30.0          # action 执行频率 (Hz), 与训练 fps 一致
+
+# 硬件模式
+use_real_hardware: false  # true = 真实硬件, false = dummy 观测
+async_inference: false   # true = 异步推理 (推理与执行并行)

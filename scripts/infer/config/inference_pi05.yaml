@@ -1,0 +1,12 @@
+# PI0.5 (无触觉) 推理配置
+# 与 inference.yaml (PI0.5 触觉) 的区别: 指向 pi05_baseline.yaml (非触觉)
+config_path: "scripts/train/configs/pi05_baseline.yaml"
+pretrained_path: "outputs/pi05_baseline/checkpoints/005000/pretrained_model"
+device: null
+task: "Gently remove the rubber stopper from the glass bottle and place it into the metal basket."
+max_episodes: 20
+max_steps: 80
+action_steps: 50        # null = 执行全部 chunk_size (50)
+action_fps: 30.0
+use_real_hardware: false
+async_inference: false   # true = 异步推理 (推理与执行并行)

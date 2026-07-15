@@ -1,0 +1,144 @@
+# =============================================================================
+# Wall-X Baseline 训练配置
+# =============================================================================
+# Wall-X: 基于 Qwen2.5-VL 的跨体型机器人控制策略 (flow matching)
+# 论文: https://github.com/x2-robot/wall-x
+#
+# 特点:
+#   - VLA (Vision-Language-Action) 模型, 有语言指令条件
+#   - 使用 Qwen2.5-VL MoE 作为骨干网络
+#   - Flow matching 动作预测 (prediction_mode: diffusion)
+#   - 内部 max_action_dim=20 (padding), 我们的 10D action (6D 旋转) 适配
+#   - n_obs_steps=1, 无观测历史
+#
+# 与 PI0.5 的区别:
+#   - 使用 Qwen2.5-VL (非 PaliGemma)
+#   - MEAN_STD 归一化 (非 QUANTILES)
+#   - chunk_size=32 (非 50)
+#   - 简单预处理器 (无 PaliGemma tokenizer)
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# 数据集配置
+# ---------------------------------------------------------------------------
+dataset:
+  repo_id: "local/ultralyj_remove_stopper"
+  root: "/home/amdin/res_ws/projects/baselines/ultralyj_remove_stopper_20260709_140736"
+  episodes: null
+  image_transforms:
+    enable: true
+    max_num_transforms: 3
+    random_order: true
+  use_imagenet_stats: true
+  video_backend: "torchcodec"
+  return_uint8: true
+  eval_split: 0.0
+
+# ---------------------------------------------------------------------------
+# 策略配置 (Wall-X)
+# ---------------------------------------------------------------------------
+policy:
+  type: "wall_x"
+  device: "cuda"
+  push_to_hub: false
+
+  # 输入输出结构
+  n_obs_steps: 1                                               # 观测步数 (Wall-X 只支持 1)
+  chunk_size: 32                                               # 动作序列块大小
+  n_action_steps: 32                                           # 每次推理执行的动作步数
+
+  # 动作/状态维度 (内部 padding 上限, 我们的 10D 适配)
+  max_action_dim: 20                                           # 动作 padding 维度 (10D 旋转后 <= 20)
+  max_state_dim: 20                                            # 状态 padding 维度 (10D 旋转后 <= 20)
+
+  # 归一化方式
+  normalization_mapping:
+    VISUAL: "IDENTITY"                                         # 图像: 不归一化 (模型内部处理)
+    STATE: "MEAN_STD"                                          # 状态: 均值标准差归一化
+    ACTION: "MEAN_STD"                                         # 动作: 均值标准差归一化
+
+  # 预训练模型
+  pretrained_name_or_path: "/home/amdin/res_ws/models/pretrained/wall_oss_flow"
+
+  # 动作预测模式
+  prediction_mode: "diffusion"                                 # "diffusion" 或 "fast"
+  # action_tokenizer_path: null                                # diffusion 模式自动禁用
+
+  # 注意力实现
+  attn_implementation: "eager"                                 # "eager" (安全), "flash_attention_2" (需 flash-attn), "sdpa"
+
+  # 学习率与调度器 (LoRA 微调, 默认 2e-5 偏保守)
+  optimizer_lr: 5.0e-5                                         # 峰值学习率 (LoRA 适配, 2.5x 默认)
+  scheduler_decay_steps: 40000                                 # 衰减步数对齐训练步数
+
+# ---------------------------------------------------------------------------
+# 训练配置
+# ---------------------------------------------------------------------------
+output_dir: "outputs/wall_x_baseline_v2" 
+job_name: "wall_x_baseline_6d_v2"
+resume: false
+seed: 1000
+cudnn_deterministic: false
+num_workers: 8
+batch_size: 4                                                  # 视觉编码器 attention 显存大, bs=16 OOM
+prefetch_factor: 4 
+persistent_workers: true 
+steps: 40000
+env_eval_freq: 0
+log_freq: 200
+save_freq: 5000
+save_checkpoint: true
+use_policy_training_preset: true
+tolerance_s: 1.0e-4
+
+# WandB 日志配置
+wandb:
+  enable: true
+  project: "baselines"
+  notes: "Wall-X baseline 6d"
+  disable_artifact: true
+
+# ---------------------------------------------------------------------------
+# 自定义参数 (非 LeRobot 标准参数, 由本脚本解析)
+# ---------------------------------------------------------------------------
+custom:
+  # Action 拆分: 从 19 维原始 action 中选取 7 维控制动作
+  action_indices: [0, 1, 2, 3, 4, 5, 12]
+  action_names:
+    - "target_tcp_pose.x"
+    - "target_tcp_pose.y"
+    - "target_tcp_pose.z"
+    - "target_tcp_pose.rx"
+    - "target_tcp_pose.ry"
+    - "target_tcp_pose.rz"
+    - "target_gripper"
+
+  # State 拆分: 从 32 维 state 中提取 7 维 (tcp_pose + gripper)
+  state_indices: [6, 7, 8, 9, 10, 11, 12]
+  state_names:
+    - "tcp_pose.x"
+    - "tcp_pose.y"
+    - "tcp_pose.z"
+    - "tcp_pose.rx"
+    - "tcp_pose.ry"
+    - "tcp_pose.rz"
+    - "gripper.pos"
+
+  # 6D 旋转转换
+  rotation_indices: [3, 4, 5]
+
+  # VRAM 优化 (48GB GPU): LoRA 微调
+  # Qwen2.5-VL-3B + MoE ~6.1B 参数, 全量微调需 ~49GB 静态显存 (超 48GB)
+  # LoRA 只训练 adapter 参数 (~5-10M), 冻结基础模型, 静态显存降至 ~13GB
+  use_lora: true
+  lora_r: 32                                                    # LoRA rank (越大容量越大, 显存越多)
+  lora_alpha: 64                                                # LoRA scaling = alpha / r
+  lora_target_modules: ["q_proj", "v_proj"]                     # 目标注意力投影层
+  lora_dropout: 0.1
+  gradient_checkpointing: false
+
+  # 离线验证参数
+  offline_val_ratio: 0.1
+  offline_val_num_batches: 50
+  offline_val_seed: 1000
+  offline_val_freq: 2000

@@ -1,0 +1,48 @@
+# 柔顺控制配置 - 200Hz 触觉闭环
+# 初始刚度 [平移3维, 旋转3维], 用于 observation.state 反馈
+initial_stiffness: [10.0, 10.0, 10.0, 100.0, 100.0, 100.0]
+
+# ComplianceController 刚度
+stiffness_positive: [10.0, 10.0, 10.0]  # 正方向平移刚度
+stiffness_negative: [10.0, 10.0, 10.0]  # 负方向平移刚度
+rotation_stiffness: [100.0, 100.0, 100.0]  # 旋转刚度 (固定)
+
+# 控制器频率
+freq: 200.0
+
+# 阻尼 / 惯性 (6维: 平移3 + 旋转3)
+damping: [0.5, 0.5, 0.5, 1.0, 1.0, 1.0]
+inertia: [0.01, 0.01, 0.01, 0.005, 0.005, 0.005]
+
+# 限位 (6维: 平移3 + 旋转3)
+max_offset: [0.2, 0.2, 0.2, 0.5, 0.5, 0.5]
+max_velocity: [2.0, 2.0, 2.0, 1.0, 1.0, 1.0]
+max_acceleration: [20.0, 20.0, 20.0, 10.0, 10.0, 10.0]
+
+# 力投影矩阵 (6x6)
+# 左指尖 wrench 投影 (null = 零矩阵, 即左指不贡献柔顺偏移)
+force_projection_left: null
+# 右指尖 wrench -> 机械臂柔顺输出 的经验投影
+force_projection_right:
+  - [1, 0, 0, 0, 0, 0]
+  - [0, 0, 1, 0, 0, 0]
+  - [0, 1, 0, 0, 0, 0]
+  - [0, 0, 0, 1, 0, 0]
+  - [0, 0, 0, 0, 0, 1]
+  - [0, 0, 0, 0, 0, 0]
+# 合成投影缩放 (0.5 防止双指同时受力时响应翻倍)
+force_projection_scale: 0.5
+
+# 偏移缩放 (工具坐标系)
+translation_scale: [0.2, 0.2, 0.2]
+rotation_scale: [1.0, 1.0, 1.0]
+
+# UR5 servoL 参数
+servo_speed: 1.0
+servo_acc: 1.0
+servo_lookahead: 0.12
+servo_gain: 100
+
+# wrench 低通滤波
+filter_alpha: 0.2       # 滤波系数 (越大越响应)
+filter_decay: 0.95      # 无数据时衰减系数

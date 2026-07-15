@@ -1,0 +1,28 @@
+# 硬件配置 - UR5 / Robotiq / M2020 触觉 / RealSense
+robot_ip: "192.168.1.50"
+gripper_port: "/dev/tty.robotiq"
+gripper_slave_id: 9
+
+# RealSense 相机 (key 需与模型 camera_keys 一致)
+camera_serials:
+  wrist: "239622301479"
+  global: "244422300078"
+camera_width: 640
+camera_height: 480
+camera_fps: 30
+
+# M2020 触觉传感器
+tactile_left_port: "/dev/tty.m2020_l"
+tactile_right_port: "/dev/tty.m2020_r"
+tactile_module_id: 0
+tactile_force_full_scale: 25.0        # 力归一化满量程 (N)
+tactile_force_deadband: [0.3, 0.3, 0.3]  # 力死区 (N)
+tactile_sensor_pos_left: [0.0, 0.02, 0.0]   # 左传感器受力中心相对 TCP 原点的位置 (m, 工具坐标系)
+tactile_sensor_pos_right: [0.0, -0.02, 0.0] # 右传感器受力中心相对 TCP 原点的位置 (m, 工具坐标系)
+tactile_history_len: 100       # 高频触觉历史长度 (100Hz x 1s)
+tactile_low_history_len: 30    # 低频触觉历史长度 (30Hz x 1s)
+tactile_buffer_fps: 100.0      # 后台触觉缓冲线程目标频率
+tactile_buffer_size: 300       # 触觉缓冲区容量
+calibrate_tactile: true
+calibrate_wait_s: 1.0
+default_ur5_home: [2.2, -1.57, 1.57, -1.57, -1.57, 1.57]

@@ -1,0 +1,132 @@
+# =============================================================================
+# PI0.5 Baseline 训练配置 (无触觉)
+# =============================================================================
+# 本配置用于训练不带触觉增强的 PI0.5 baseline。
+# 与 pi05_tac_baseline.yaml (触觉增强版) 的区别:
+#   - Action: 7 维控制 (由 ActionSplitDataset 从 19 维拆分, 同 diffusion)
+#   - 无触觉: 仅用 observation.state (32 维, 含 12 维 wrench) + 图像
+#   - 无刚度: 仅输出 7 维 action, 不预测 stiffness
+#   - 策略: LeRobot 内置 PI05Policy (type="pi05"), 使用 PaliGemma 语言条件
+#   - 预训练: 需要 PaliGemma + Gemma expert 骨干网络
+# 与 diffusion_baseline.yaml 的区别:
+#   - 策略: PI0.5 VLA (非 diffusion), 有语言指令条件
+#   - 归一化: VISUAL=IDENTITY (由 RTC processor 处理), STATE/ACTION=QUANTILES
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# 数据集配置
+# ---------------------------------------------------------------------------
+dataset:
+  repo_id: "local/ultralyj_remove_stopper"                    # 本地数据集标识
+  root: "/home/amdin/res_ws/projects/baselines/ultralyj_remove_stopper_20260709_140736"  # 数据集根目录
+  episodes: null                                               # null 表示使用所有 episode
+  image_transforms:
+    enable: true                                               # 启用图像增强
+    max_num_transforms: 3                                      # 最多叠加 3 种变换
+    random_order: true                                         # 随机变换顺序
+  use_imagenet_stats: true                                     # 使用 ImageNet 均值/方差归一化图像
+  video_backend: "pyav"                                        # 视频解码后端 (pyav/decord)
+  return_uint8: true                                           # 返回 uint8 图像以节省内存 (训练时转为 float32)
+  eval_split: 0.0                                              # 设为 0, 使用下方自定义离线验证
+
+# ---------------------------------------------------------------------------
+# 策略配置 (PI0.5 - LeRobot 内置, 无触觉)
+# ---------------------------------------------------------------------------
+policy:
+  type: "pi05"                                                 # 策略类型: pi05 (LeRobot 内置)
+  device: "cuda"                                               # 计算设备
+  dtype: "bfloat16"                                            # 混合精度训练数据类型
+  gradient_checkpointing: false                                # 梯度检查点 (false=不开, 省显存但慢)
+  train_expert_only: true                                      # 只训练 expert 模型 (冻结 PaliGemma)
+  push_to_hub: false                                           # 不推送到 HuggingFace Hub
+
+  # --- 预训练模型 ---
+  pretrained_path: "/home/amdin/res_ws/projects/baselines/pi05_base"  # PI0.5 骨干网络
+
+  # --- 动作空间 ---
+  chunk_size: 50                                               # 动作序列块大小 (PI0.5 默认)
+  max_action_dim: 32                                           # 内部最大动作维度 (padding 用)
+
+  # --- 相对位姿 ---
+  # 6D 旋转转换已解决角度周期性问题, 不需要相对位姿
+  use_relative_actions: false                                   # 禁用相对动作 (6D 旋转使用绝对位姿)
+  relative_exclude_joints: ["gripper"]                         # gripper 保持绝对, TCP 变为 delta
+
+  # --- 归一化方式 (PI0.5 默认) ---
+  normalization_mapping:
+    VISUAL: "IDENTITY"                                         # 图像: 不归一化 (由 RTC processor 处理)
+    STATE: "QUANTILES"                                         # 状态: 分位数归一化
+    ACTION: "QUANTILES"                                        # 动作: 分位数归一化
+
+  # --- LR Schedule ---
+  # 默认 scheduler_decay_steps=30000, 若 steps < decay_steps 会自动缩放
+  # 这里显式设为与 steps 一致, 确保 LR 完整走完 cosine decay
+  scheduler_warmup_steps: 1000                                 # warmup 步数
+  scheduler_decay_steps: 10000                                 # decay 步数 (匹配 steps, 10k 后验证 loss 上升)
+  scheduler_decay_lr: 2.5e-6                                   # 最终 LR
+
+# ---------------------------------------------------------------------------
+# 训练配置
+# ---------------------------------------------------------------------------
+output_dir: "outputs/pi05_baseline"                            # 输出目录 (checkpoint, 日志等)
+job_name: "pi05_baseline_6d"                                   # WandB run name (区分 6D 旋转版本)
+resume: false                                                  # 是否从上次中断处恢复
+seed: 1000                                                     # 随机种子
+cudnn_deterministic: false                                     # 是否使用确定性 cuDNN (牺牲速度换可复现)
+num_workers: 4                                                 # DataLoader 工作进程数
+batch_size: 8                                                  # 批次大小 (PI0.5 模型较大, 用较小 batch)
+prefetch_factor: 2                                             # 预取因子
+persistent_workers: true                                       # 是否保持工作进程持久化
+steps: 10000                                                   # 总训练步数 (10k 后验证 loss 上升, 停在此处)
+env_eval_freq: 0                                               # 环境评估频率 (0=禁用, 使用离线验证)
+log_freq: 100                                                  # 日志记录频率 (步)
+save_freq: 5000                                                # checkpoint 保存频率 (步)
+save_checkpoint: true                                          # 是否保存 checkpoint
+use_policy_training_preset: true                               # 使用策略自带的优化器预设
+tolerance_s: 1.0e-4                                            # delta_timestamps 容差 (秒)
+
+# WandB 日志配置
+wandb:
+  enable: true                                                # 是否启用 WandB
+  project: "baselines"                                           # WandB 项目名
+  notes: "PI0.5 baseline (non-tactile) 6d"                        # WandB 备注
+  disable_artifact: true                                          # 不上传模型权重
+
+# ---------------------------------------------------------------------------
+# 自定义参数 (非 LeRobot 标准参数, 由本脚本解析)
+# ---------------------------------------------------------------------------
+custom:
+  # Action 拆分: 从 19 维原始 action 中选取 7 维控制动作
+  # 原始 action 顺序: [tcp_pose(6), joints(6), gripper(1), stiffness(6)]
+  action_indices: [0, 1, 2, 3, 4, 5, 12]                       # tcp_pose.xyz/rxryrz + gripper
+  action_names:
+    - "target_tcp_pose.x"
+    - "target_tcp_pose.y"
+    - "target_tcp_pose.z"
+    - "target_tcp_pose.rx"
+    - "target_tcp_pose.ry"
+    - "target_tcp_pose.rz"
+    - "target_gripper"
+
+  # State 拆分: 从 32 维 state 中提取 7 维 (tcp_pose + gripper), 与 action 对齐
+  # 原始 state 顺序: [joints(6), tcp_pose(6), gripper(1), wrench(12), stiffness(6), loop_count(1)]
+  state_indices: [6, 7, 8, 9, 10, 11, 12]                     # tcp_pose.xyz/rxryrz + gripper.pos
+  state_names:
+    - "tcp_pose.x"
+    - "tcp_pose.y"
+    - "tcp_pose.z"
+    - "tcp_pose.rx"
+    - "tcp_pose.ry"
+    - "tcp_pose.rz"
+    - "gripper.pos"
+
+  # 6D 旋转转换: 将 3D axis-angle 旋转 (rx,ry,rz) 扩展为 6D 连续表示
+  # rotation_indices 指定 7 维切片中旋转所在的维度索引
+  # 转换后维度 7 -> 10: [pos(3), rot_6d(6), gripper(1)]
+  rotation_indices: [3, 4, 5]                                   # tcp_pose.rx/ry/rz 在 7 维切片中的位置
+
+  # 离线验证参数
+  offline_val_ratio: 0.1                                       # 验证集占比 (10% 的 episode)
+  offline_val_num_batches: 50                                  # 每次验证计算的 batch 数
+  offline_val_seed: 1000                                       # 验证集划分随机种子
+  offline_val_freq: 2000                                       # 验证频率 (每 N 步验证一次)

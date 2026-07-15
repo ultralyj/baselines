@@ -1,0 +1,146 @@
+# =============================================================================
+# Diffusion Policy Baseline 训练配置
+# =============================================================================
+# 本配置用于在带触觉的 LeRobot 数据集上训练 Diffusion Policy baseline。
+# Action 目标: 7 维控制 (target_tcp_pose.xyz/rxryrz + target_gripper)
+# 触觉输入: observation.state 中已有的 12 维 tactile.wrench_lr
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# 数据集配置
+# ---------------------------------------------------------------------------
+dataset:
+  repo_id: "local/ultralyj_remove_stopper"                    # 本地数据集标识
+  root: "/home/amdin/res_ws/projects/baselines/ultralyj_remove_stopper_20260709_140736"  # 数据集根目录
+  episodes: null                                               # null 表示使用所有 episode
+  image_transforms:
+    enable: true                                               # 启用图像增强
+    max_num_transforms: 3                                      # 最多叠加 3 种变换
+    random_order: true                                         # 随机变换顺序
+  use_imagenet_stats: true                                     # 使用 ImageNet 均值/方差归一化图像
+  video_backend: "pyav"                                   # 视频解码后端 (torchcodec 比 pyav 快)
+  return_uint8: true                                           # 返回 uint8 图像以节省内存 (训练时转为 float32)
+  eval_split: 0.0                                              # 设为 0, 使用下方自定义离线验证
+
+# ---------------------------------------------------------------------------
+# 策略配置 (Diffusion Policy)
+# ---------------------------------------------------------------------------
+policy:
+  type: "diffusion"                                            # 策略类型: diffusion
+  device: "cuda"                                               # 计算设备
+  push_to_hub: false                                           # 不推送到 HuggingFace Hub
+
+  # 输入输出结构
+  n_obs_steps: 2                                               # 观测历史步数 (取当前步和前一步)
+  horizon: 64                                                  # 扩散模型预测的动作序列长度
+  n_action_steps: 32                                           # 每次推理执行的动作步数
+
+  # 归一化方式
+  normalization_mapping:
+    VISUAL: "MEAN_STD"                                         # 图像: 均值标准差归一化
+    STATE: "MIN_MAX"                                           # 状态: 最小最大归一化
+    ACTION: "MIN_MAX"                                          # 动作: 最小最大归一化
+
+  # 视觉骨干网络
+  vision_backbone: "resnet18"                                  # ResNet18 作为图像编码器
+  resize_shape: null                                           # null 表示不缩放, 使用原始 480x640
+  crop_ratio: 1.0                                              # 裁剪比例 1.0 = 不裁剪
+  crop_is_random: true                                         # 训练时随机裁剪
+  pretrained_backbone_weights: "ResNet18_Weights.IMAGENET1K_V1"  # ImageNet 预训练权重
+  use_group_norm: false                                        # 使用 BatchNorm (false) 或 GroupNorm (true)
+  spatial_softmax_num_keypoints: 32                            # SpatialSoftMax 关键点数量
+  use_separate_rgb_encoder_per_camera: true                    # 每个相机使用独立的 RGB 编码器
+
+  # U-Net (扩散模型去噪网络)
+  down_dims: [512, 1024, 2048]                                 # 各下采样阶段的特征维度
+  kernel_size: 5                                               # 卷积核大小
+  n_groups: 8                                                  # GroupNorm 分组数
+  diffusion_step_embed_dim: 128                                # 扩散时间步嵌入维度
+  use_film_scale_modulation: true                              # 使用 FiLM 缩放调制
+
+  # 噪声调度器
+  noise_scheduler_type: "DDPM"                                 # DDPM 噪声调度器
+  num_train_timesteps: 100                                     # 训练时的扩散步数
+  beta_schedule: "squaredcos_cap_v2"                           # beta 调度方式
+  beta_start: 0.0001                                           # beta 起始值
+  beta_end: 0.02                                               # beta 结束值
+  prediction_type: "epsilon"                                   # 预测类型: 噪声 (epsilon)
+  clip_sample: true                                            # 推理时裁剪样本
+  clip_sample_range: 1.0                                       # 裁剪范围
+
+  # 优化器预设
+  optimizer_lr: 1.0e-4                                         # 学习率
+  optimizer_betas: [0.95, 0.999]                               # Adam 的 beta1, beta2
+  optimizer_eps: 1.0e-8                                        # Adam 的 epsilon
+  optimizer_weight_decay: 1.0e-6                               # 权重衰减
+  scheduler_name: "cosine"                                     # 学习率调度器: 余弦退火
+  scheduler_warmup_steps: 500                                  # 预热步数
+
+  # 丢弃最后 N 帧 (horizon - n_action_steps - n_obs_steps + 1 = 64 - 32 - 2 + 1 = 31, 但默认用 7)
+  drop_n_last_frames: 7                                        # 丢弃最后 7 帧避免过度填充
+
+# ---------------------------------------------------------------------------
+# 训练配置
+# ---------------------------------------------------------------------------
+output_dir: "outputs/diffusion_baseline_better_6d"                       # 输出目录 (checkpoint, 日志等)
+job_name: "diffusion_baseline_6d"                                    # WandB run name (区分 6D 旋转版本)
+resume: false                                                  # 是否从上次中断处恢复
+seed: 1000                                                     # 随机种子
+cudnn_deterministic: false                                     # 是否使用确定性 cuDNN (牺牲速度换可复现)
+num_workers: 12                                                 # DataLoader 工作进程数
+batch_size: 32                                                  # 批次大小
+prefetch_factor: 4                                             # 预取因子
+persistent_workers: true                                       # 是否保持工作进程持久化
+steps: 6000                                                  # 总训练步数
+env_eval_freq: 0                                               # 环境评估频率 (0=禁用, 我们没有环境)
+log_freq: 200                                                  # 日志记录频率 (步)
+save_freq: 3000                                               # checkpoint 保存频率 (步)
+save_checkpoint: true                                          # 是否保存 checkpoint
+use_policy_training_preset: true                               # 使用策略自带的优化器预设
+tolerance_s: 1.0e-4                                            # delta_timestamps 容差 (秒)
+
+# WandB 日志配置
+wandb:
+  enable: true                                                # 是否启用 WandB
+  project: "baselines"                                           # WandB 项目名
+  notes: "Diffusion Policy baseline with tactile"             # WandB 备注
+  disable_artifact: true                                        # 不上传模型权重
+
+# ---------------------------------------------------------------------------
+# 自定义参数 (非 LeRobot 标准参数, 由本脚本解析)
+# ---------------------------------------------------------------------------
+custom:
+  # Action 拆分: 从 19 维原始 action 中选取 7 维控制动作
+  # 原始 action 顺序: [tcp_pose(6), joints(6), gripper(1), stiffness(6)]
+  action_indices: [0, 1, 2, 3, 4, 5, 12]                       # tcp_pose.xyz/rxryrz + gripper
+  action_names:
+    - "target_tcp_pose.x"
+    - "target_tcp_pose.y"
+    - "target_tcp_pose.z"
+    - "target_tcp_pose.rx"
+    - "target_tcp_pose.ry"
+    - "target_tcp_pose.rz"
+    - "target_gripper"
+
+  # State 拆分: 从 32 维 state 中提取 7 维 (tcp_pose + gripper), 与 action 对齐
+  # 原始 state 顺序: [joints(6), tcp_pose(6), gripper(1), wrench(12), stiffness(6), loop_count(1)]
+  state_indices: [6, 7, 8, 9, 10, 11, 12]                     # tcp_pose.xyz/rxryrz + gripper.pos
+  state_names:
+    - "tcp_pose.x"
+    - "tcp_pose.y"
+    - "tcp_pose.z"
+    - "tcp_pose.rx"
+    - "tcp_pose.ry"
+    - "tcp_pose.rz"
+    - "gripper.pos"
+
+  # 6D 旋转转换: 将 3D axis-angle 旋转 (rx,ry,rz) 扩展为 6D 连续表示
+  # rotation_indices 指定 7 维切片中旋转所在的维度索引
+  # 转换后维度 7 -> 10: [pos(3), rot_6d(6), gripper(1)]
+  rotation_indices: [3, 4, 5]                                   # tcp_pose.rx/ry/rz 在 7 维切片中的位置
+
+  # 离线验证参数
+  offline_val_ratio: 0.1                                       # 验证集占比 (10% 的 episode)
+  offline_val_num_batches: 50                                  # 每次验证计算的 batch 数
+  offline_val_seed: 1000                                       # 验证集划分随机种子
+  offline_val_freq: 2000                                       # 验证频率 (每 N 步验证一次)

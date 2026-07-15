@@ -1,0 +1,23 @@
+# 只跟踪 scripts/ 目录和项目文件, 忽略其他所有内容
+/*
+!scripts/
+!scripts/**
+!.gitignore
+!pyproject.toml
+!README.md
+
+# 忽略 Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# 忽略编辑器配置
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 忽略系统文件
+.DS_Store
+Thumbs.db

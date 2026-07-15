@@ -1,0 +1,141 @@
+# =============================================================================
+# PI0.5 触觉策略 Baseline 训练配置
+# =============================================================================
+# 本配置用于在带触觉的 LeRobot 数据集上训练 PI0.5 触觉策略 baseline。
+# 与 diffusion/act baseline 的区别:
+#   - Action: 7 维控制 + 6 维刚度 (由 TactileAugmentedDataset 自动拆分)
+#   - 触觉: 从 npz 文件加载 54 维分布式力 (左 27 + 右 27)
+#   - 策略: PI0.5 VLA 模型 + PastTactileEncoder + stiffness head
+#   - 预训练: 需要 PaliGemma + Gemma expert 骨干网络
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# 数据集配置
+# ---------------------------------------------------------------------------
+dataset:
+  repo_id: "local/ultralyj_remove_stopper"                    # 本地数据集标识
+  root: "/home/amdin/res_ws/projects/baselines/ultralyj_remove_stopper"  # 数据集根目录
+  episodes: null                                               # null 表示使用所有 episode
+  image_transforms:
+    enable: true                                               # 启用图像增强
+    max_num_transforms: 3                                      # 最多叠加 3 种变换
+    random_order: true                                         # 随机变换顺序
+  use_imagenet_stats: true                                     # 使用 ImageNet 均值/方差归一化图像
+  video_backend: "pyav"                                        # 视频解码后端 (pyav/decord)
+  return_uint8: true                                           # 返回 uint8 图像以节省内存 (训练时转为 float32)
+  eval_split: 0.0                                              # 设为 0, 使用下方自定义离线验证
+
+# ---------------------------------------------------------------------------
+# 策略配置 (PI0.5 触觉策略)
+# ---------------------------------------------------------------------------
+policy:
+  type: "pi05_tac"                                             # 策略类型: pi05_tac (已注册)
+  device: "cuda"                                               # 计算设备
+  dtype: "bfloat16"                                            # 混合精度训练数据类型
+  gradient_checkpointing: false                                # 梯度检查点 (false=不开, 省显存但慢)
+  train_expert_only: true                                      # 只训练 expert 模型 (冻结 PaliGemma)
+  push_to_hub: false                                           # 不推送到 HuggingFace Hub
+
+  # --- 预训练模型 ---
+  pretrained_path: "/home/amdin/res_ws/projects/baselines/pi05_base"  # PI0.5 骨干网络
+
+  # --- 动作空间 ---
+  chunk_size: 50                                               # 动作序列块大小 (PI0.5 默认)
+  max_action_dim: 32                                           # 内部最大动作维度 (padding 用)
+
+  # --- 归一化方式 (PI0.5 默认) ---
+  normalization_mapping:
+    VISUAL: "IDENTITY"                                         # 图像: 不归一化 (由 RTC processor 处理)
+    STATE: "QUANTILES"                                         # 状态: 分位数归一化
+    ACTION: "QUANTILES"                                        # 动作: 分位数归一化
+
+  # --- 触觉编码器参数 ---
+  use_magnetic_tactile: true                                   # 启用磁触觉传感器
+  tactile_input_dim: 54                                        # 触觉输入维度 (左 27 + 右 27 = 9*3*2)
+  tactile_hidden_dim: 128                                      # 触觉编码器隐藏层维度
+  tactile_gru_layers: 1                                        # GRU 层数
+  tactile_dropout: 0.1                                         # Dropout 比率
+  tactile_base_window: 10                                      # 多尺度 GRU 基础窗口大小
+  tactile_num_branches: 4                                      # 多尺度分支数
+  tactile_interval_frames: 4                                   # 分支间隔帧数
+
+  # --- 触觉历史参数 ---
+  history_len: 100                                             # 触觉历史长度 (100Hz × 1s)
+  tactile_fps: 100.0                                           # 触觉传感器采样率
+  tactile_low_history_len: null                                # 低频触觉历史长度 (null=自动计算)
+
+  # --- 触觉 npz 文件参数 ---
+  tactile_file_pattern: "episode_{episode_index:06d}.npz"      # npz 文件命名模式
+  tactile_left_time_key: "time_s"                              # 左侧时间戳键名
+  tactile_right_time_key: "time_s"                             # 右侧时间戳键名
+  tactile_left_data_key: "distributed_force_left_N"            # 左侧力数据键名
+  tactile_right_data_key: "distributed_force_right_N"          # 右侧力数据键名
+  tactile_missing_policy: "error"                              # npz 缺失时的策略 (error/zeros)
+  tactile_scale: 1.0                                           # 触觉数据缩放因子
+  tactile_compute_stats: true                                  # 是否计算触觉统计量 (用于归一化)
+  tactile_clamp_outliers: true                                 # 裁剪 q01~q99 之外的奇异值, 防止梯度爆炸
+
+  # --- 触觉输出键名 ---
+  tactile_history_output_key: "observation.tactile_history"    # 触觉历史在 batch 中的键名
+  tactile_low_output_key: "observation.tactile_low"            # 低频触觉在 batch 中的键名
+
+  # --- 刚度头参数 ---
+  use_stiffness_head: true                                     # 启用刚度预测头
+  stiffness_output_key: "observation.target_stiffness"         # 刚度目标在 batch 中的键名
+  stiffness_action_prefix: "target_stiffness"                  # 原始 action 中刚度维度的名称前缀
+  stiffness_dim: 6                                             # 刚度维度 (3 平移 + 3 旋转)
+  stiffness_loss_weight: 1.0                                   # 刚度损失权重
+  stiffness_translation_loss_weight: 1.0                       # 平移刚度损失权重
+  stiffness_rotation_loss_weight: 1.0                          # 旋转刚度损失权重
+
+  # --- 控制动作拆分参数 ---
+  control_action_dim: 7                                        # 控制动作维度 (6 TCP + 1 gripper)
+  control_action_name_prefixes: ["target_tcp_pose."]           # 控制动作名称前缀
+  control_action_names: ["target_gripper"]                     # 控制动作名称 (精确匹配)
+
+  # --- 触觉重建损失 (辅助任务, 默认关闭) ---
+  use_tactile_reconstruction_loss: true                        # 是否启用触觉重建损失
+  tactile_reconstruction_loss_weight: 1.0                      # 重建损失权重
+  tactile_reconstruction_axis_weight: 1.0                      # 轴向损失权重
+  tactile_reconstruction_mag_weight: 0.5                       # 幅度损失权重
+  tactile_reconstruction_spatial_weight: 0.3                   # 空间分布损失权重
+  tactile_reconstruction_delta_weight: 0.5                     # 时序差分损失权重
+
+# ---------------------------------------------------------------------------
+# 训练配置
+# ---------------------------------------------------------------------------
+output_dir: "outputs/pi05_tac_baseline"                       # 输出目录 (checkpoint, 日志等)
+job_name: "pi05_tac_baseline"                                 # WandB run name
+resume: false                                                  # 是否从上次中断处恢复
+seed: 1000                                                     # 随机种子
+cudnn_deterministic: false                                     # 是否使用确定性 cuDNN (牺牲速度换可复现)
+num_workers: 4                                                 # DataLoader 工作进程数
+batch_size: 8                                                  # 批次大小 (PI0.5 模型较大, 用较小 batch)
+prefetch_factor: 2                                             # 预取因子
+persistent_workers: true                                       # 是否保持工作进程持久化
+steps: 20000                                                   # 总训练步数
+env_eval_freq: 0                                               # 环境评估频率 (0=禁用, 使用离线验证)
+log_freq: 100                                                  # 日志记录频率 (步)
+save_freq: 5000                                                # checkpoint 保存频率 (步)
+save_checkpoint: true                                          # 是否保存 checkpoint
+use_policy_training_preset: true                               # 使用策略自带的优化器预设
+tolerance_s: 1.0e-4                                            # delta_timestamps 容差 (秒)
+
+# WandB 日志配置
+wandb:
+  enable: false                                                # 是否启用 WandB
+  project: "lerobot"                                           # WandB 项目名
+  notes: "PI0.5 tactile baseline (pi05_tac)"                     # WandB 备注
+  disable_artifact: true                                          # 不上传模型权重
+
+# ---------------------------------------------------------------------------
+# 自定义参数 (非 LeRobot 标准参数, 由本脚本解析)
+# ---------------------------------------------------------------------------
+# 注意: PI0.5 不需要 action_indices/action_names,
+# 因为 TactileAugmentedDataset 根据上面的 control_action_* 参数自动拆分。
+custom:
+  # 离线验证参数
+  offline_val_ratio: 0.1                                       # 验证集占比 (10% 的 episode)
+  offline_val_num_batches: 50                                  # 每次验证计算的 batch 数
+  offline_val_seed: 1000                                       # 验证集划分随机种子
+  offline_val_freq: 2000                                       # 验证频率 (每 N 步验证一次)

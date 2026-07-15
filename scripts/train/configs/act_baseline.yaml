@@ -1,0 +1,138 @@
+# =============================================================================
+# ACT (Action Chunking Transformer) Baseline 训练配置
+# =============================================================================
+# 本配置用于在带触觉的 LeRobot 数据集上训练 ACT baseline。
+# Action 目标: 7 维控制 (target_tcp_pose.xyz/rxryrz + target_gripper)
+# 触觉输入: observation.state 中已有的 12 维 tactile.wrench_lr
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# 数据集配置
+# ---------------------------------------------------------------------------
+dataset:
+  repo_id: "local/ultralyj_remove_stopper"                    # 本地数据集标识
+  root: "/home/amdin/res_ws/projects/baselines/ultralyj_remove_stopper_20260709_140736"  # 数据集根目录
+  episodes: null                                               # null 表示使用所有 episode
+  image_transforms:
+    enable: true                                               # 启用图像增强
+    max_num_transforms: 3                                      # 最多叠加 3 种变换
+    random_order: true                                         # 随机变换顺序
+  use_imagenet_stats: true                                     # 使用 ImageNet 均值/方差归一化图像
+  video_backend: "pyav"                                        # 视频解码后端 (pyav/decord)
+  return_uint8: true                                           # 返回 uint8 图像以节省内存
+  eval_split: 0.0                                              # 设为 0, 使用下方自定义离线验证
+
+# ---------------------------------------------------------------------------
+# 策略配置 (ACT - Action Chunking Transformer)
+# ---------------------------------------------------------------------------
+policy:
+  type: "act"                                                  # 策略类型: act
+  device: "cuda"                                               # 计算设备
+  push_to_hub: false                                           # 不推送到 HuggingFace Hub
+
+  # 输入输出结构
+  n_obs_steps: 1                                               # 观测步数 (ACT 只支持 1)
+  chunk_size: 100                                              # 动作块大小 (预测未来 100 步动作)
+  n_action_steps: 100                                          # 每次推理执行的动作步数
+
+  # 归一化方式
+  normalization_mapping:
+    VISUAL: "MEAN_STD"                                         # 图像: 均值标准差归一化
+    STATE: "MEAN_STD"                                          # 状态: 均值标准差归一化
+    ACTION: "MEAN_STD"                                         # 动作: 均值标准差归一化
+
+  # 视觉骨干网络
+  vision_backbone: "resnet18"                                  # ResNet18 作为图像编码器
+  pretrained_backbone_weights: "ResNet18_Weights.IMAGENET1K_V1"  # ImageNet 预训练权重
+  replace_final_stride_with_dilation: false                    # 不用膨胀卷积替换最后一步
+
+  # Transformer 结构
+  pre_norm: false                                              # 不使用 pre-norm
+  dim_model: 512                                               # Transformer 主隐藏维度
+  n_heads: 8                                                   # 多头注意力头数
+  dim_feedforward: 3200                                        # 前馈网络维度
+  feedforward_activation: "relu"                               # 前馈网络激活函数
+  n_encoder_layers: 4                                          # 编码器层数
+  n_decoder_layers: 1                                          # 解码器层数 (与原始 ACT 实现一致)
+
+  # VAE (变分自编码器)
+  use_vae: true                                                # 使用变分目标
+  latent_dim: 32                                               # VAE 潜在空间维度
+  n_vae_encoder_layers: 4                                      # VAE 编码器层数
+
+  # 推理
+  temporal_ensemble_coeff: null                                # 不使用时序集成 (null=禁用)
+
+  # 训练和损失
+  dropout: 0.1                                                 # Transformer 层的 dropout
+  kl_weight: 10.0                                              # KL 散度损失权重
+
+  # 优化器预设
+  optimizer_lr: 1.0e-5                                         # 学习率 (ACT 默认较小)
+  optimizer_weight_decay: 1.0e-4                               # 权重衰减
+  optimizer_lr_backbone: 1.0e-5                               # 骨干网络学习率
+
+# ---------------------------------------------------------------------------
+# 训练配置
+# ---------------------------------------------------------------------------
+output_dir: "outputs/act_baseline_better"                             # 输出目录
+job_name: "act_baseline_6d"                                   # WandB run name (区分 6D 旋转版本)
+resume: false                                                  # 是否从上次中断处恢复
+seed: 1000                                                     # 随机种子
+cudnn_deterministic: false                                     # 是否使用确定性 cuDNN
+num_workers: 4                                                 # DataLoader 工作进程数
+batch_size: 16                                                  # 批次大小
+prefetch_factor: 4                                             # 预取因子
+persistent_workers: true                                       # 是否保持工作进程持久化
+steps: 10000                                                  # 总训练步数
+env_eval_freq: 0                                               # 环境评估频率 (0=禁用)
+log_freq: 200                                                  # 日志记录频率 (步)
+save_freq: 10000                                               # checkpoint 保存频率 (步)
+save_checkpoint: true                                          # 是否保存 checkpoint
+use_policy_training_preset: true                               # 使用策略自带的优化器预设
+tolerance_s: 1.0e-4                                            # delta_timestamps 容差 (秒)
+
+# WandB 日志配置
+wandb:
+  enable: true                                                # 是否启用 WandB
+  project: "baselines"                                           # WandB 项目名
+  notes: "ACT baseline with tactile"                           # WandB 备注
+  disable_artifact: true                                        # 不上传模型权重
+
+# ---------------------------------------------------------------------------
+# 自定义参数 (非 LeRobot 标准参数, 由本脚本解析)
+# ---------------------------------------------------------------------------
+custom:
+  # Action 拆分: 从 19 维原始 action 中选取 7 维控制动作
+  action_indices: [0, 1, 2, 3, 4, 5, 12]                       # tcp_pose.xyz/rxryrz + gripper
+  action_names:
+    - "target_tcp_pose.x"
+    - "target_tcp_pose.y"
+    - "target_tcp_pose.z"
+    - "target_tcp_pose.rx"
+    - "target_tcp_pose.ry"
+    - "target_tcp_pose.rz"
+    - "target_gripper"
+
+  # State 拆分: 从 32 维 state 中提取 7 维 (tcp_pose + gripper), 与 action 对齐
+  # 原始 state 顺序: [joints(6), tcp_pose(6), gripper(1), wrench(12), stiffness(6), loop_count(1)]
+  state_indices: [6, 7, 8, 9, 10, 11, 12]                     # tcp_pose.xyz/rxryrz + gripper.pos
+  state_names:
+    - "tcp_pose.x"
+    - "tcp_pose.y"
+    - "tcp_pose.z"
+    - "tcp_pose.rx"
+    - "tcp_pose.ry"
+    - "tcp_pose.rz"
+    - "gripper.pos"
+
+  # 6D 旋转转换: 将 3D axis-angle 旋转 (rx,ry,rz) 扩展为 6D 连续表示
+  # rotation_indices 指定 7 维切片中旋转所在的维度索引
+  # 转换后维度 7 -> 10: [pos(3), rot_6d(6), gripper(1)]
+  rotation_indices: [3, 4, 5]                                   # tcp_pose.rx/ry/rz 在 7 维切片中的位置
+
+  # 离线验证参数
+  offline_val_ratio: 0.1                                       # 验证集占比 (10% 的 episode)
+  offline_val_num_batches: 50                                  # 每次验证计算的 batch 数
+  offline_val_seed: 1000                                       # 验证集划分随机种子
+  offline_val_freq: 2000                                       # 验证频率 (每 N 步验证一次)

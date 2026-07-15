@@ -1,0 +1,12 @@
+# LingBot-VA 推理配置
+# 注意: LingBot-VA 使用流式 KV cache, 不支持异步推理
+config_path: "scripts/train/configs/lingbot_va_baseline.yaml"
+pretrained_path: "outputs/lingbot_va_baseline/checkpoints/010000/pretrained_model"
+device: null
+task: "Gently remove the rubber stopper from the glass bottle and place it into the metal basket."
+max_episodes: 20
+max_steps: 80
+action_steps: null       # LingBot-VA 逐步推理, 不使用 action_steps
+action_fps: 30.0
+use_real_hardware: false
+async_inference: false   # LingBot-VA 不支持异步推理 (流式架构)

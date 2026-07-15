@@ -1,0 +1,11 @@
+# Wall-X 推理配置
+config_path: "scripts/train/configs/wall_x_baseline.yaml"
+pretrained_path: "outputs/wall_x_baseline/checkpoints/010000/pretrained_model"
+device: null
+task: "Gently remove the rubber stopper from the glass bottle and place it into the metal basket."
+max_episodes: 20
+max_steps: 80
+action_steps: 32        # null = 执行全部 chunk_size (32)
+action_fps: 30.0
+use_real_hardware: false
+async_inference: false   # true = 异步推理 (推理与执行并行)
